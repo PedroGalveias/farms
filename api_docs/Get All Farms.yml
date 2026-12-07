@@ -1,28 +1,58 @@
-meta {
+info:
   name: Get All Farms
   type: http
   seq: 1
-}
 
-get {
-  url: {{URL}}/farms?limit=20&offset=0
-  body: none
+http:
+  method: GET
+  url: "{{URL}}/farms?limit=20&offset=0"
+  params:
+    - name: category
+      value: fruits,vegetables
+      type: query
+      disabled: true
+    - name: product
+      value: strawberries,cherries
+      type: query
+      disabled: true
+    - name: match
+      value: all
+      type: query
+      disabled: true
+    - name: canton
+      value: ZH,BE
+      type: query
+      disabled: true
+    - name: q
+      value: erdbeer
+      type: query
+      disabled: true
+    - name: lat
+      value: "47.3769"
+      type: query
+      disabled: true
+    - name: lng
+      value: "8.5417"
+      type: query
+      disabled: true
+    - name: radius_km
+      value: "25"
+      type: query
+      disabled: true
+    - name: sort
+      value: nearest
+      type: query
+      disabled: true
   auth: inherit
-}
 
-params:query {
-  ~category: fruits,vegetables
-  ~product: strawberries,cherries
-  ~match: all
-  ~canton: ZH,BE
-  ~q: erdbeer
-  ~lat: 47.3769
-  ~lng: 8.5417
-  ~radius_km: 25
-  ~sort: nearest
-}
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
 
-docs {
+docs: |-
   The farm directory. Returns `{ "farms": [...], "next_cursor": "<offset>" | null }`;
   a full page hands back the next offset as `next_cursor`.
 
@@ -46,9 +76,3 @@ docs {
 
   400 Bad Request on an unknown category/product slug, or `nearest`/`radius_km`
   without `lat`/`lng`.
-}
-
-settings {
-  encodeUrl: true
-  timeout: 0
-}

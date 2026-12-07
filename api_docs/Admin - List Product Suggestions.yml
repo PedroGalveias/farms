@@ -1,16 +1,21 @@
-meta {
+info:
   name: Admin - List Product Suggestions
   type: http
   seq: 11
-}
 
-get {
-  url: {{URL}}/admin/product-suggestions
-  body: none
+http:
+  method: GET
+  url: "{{URL}}/admin/product-suggestions"
   auth: inherit
-}
 
-docs {
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
   Moderation queue: the PENDING product suggestions awaiting review.
   **Admin role required** (the session user must have the ADMIN role).
 
@@ -20,9 +25,3 @@ docs {
   Responses:
   - 200 OK: list of pending suggestions.
   - 401/403: not authenticated / not an admin.
-}
-
-settings {
-  encodeUrl: true
-  timeout: 0
-}
