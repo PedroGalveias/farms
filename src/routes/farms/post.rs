@@ -147,7 +147,7 @@ async fn insert_farm(
     canton: &Canton,
     coordinates: &Point,
 ) -> Result<Uuid, FarmError> {
-    let farm_id = Uuid::new_v4();
+    let farm_id = Uuid::now_v7();
     let query = sqlx::query!(
         r#"
         INSERT INTO farms (id, name, address, canton, coordinates, created_at, updated_at)
