@@ -1,28 +1,32 @@
-meta {
+info:
   name: Register
   type: http
   seq: 8
-}
 
-post {
-  url: {{URL}}/register
-  body: json
+http:
+  method: POST
+  url: "{{URL}}/register"
+  headers:
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "username": "new-user",
+        "email": "new.user@example.com",
+        "password": "a-long-enough-password"
+      }
   auth: inherit
-}
 
-headers {
-  Content-Type: application/json
-}
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
 
-body:json {
-  {
-    "username": "new-user",
-    "email": "new.user@example.com",
-    "password": "a-long-enough-password"
-  }
-}
-
-docs {
+docs: |-
   Public, unauthenticated registration.
 
   Creates a USER account in the `PENDING_VERIFICATION` state and emails a
@@ -43,9 +47,3 @@ docs {
   - 429 Too Many Requests: rate limit exceeded (per IP and per email).
 
   The `role` is server-owned and cannot be set from the request body.
-}
-
-settings {
-  encodeUrl: true
-  timeout: 0
-}

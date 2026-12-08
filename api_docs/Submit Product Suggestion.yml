@@ -1,31 +1,37 @@
-meta {
+info:
   name: Submit Product Suggestion
   type: http
   seq: 10
-}
 
-post {
-  url: {{URL}}/farms/{{id}}/product-suggestions
-  body: json
+http:
+  method: POST
+  url: "{{URL}}/farms/{{id}}/product-suggestions"
+  headers:
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "product": "strawberries",
+        "note": "Saw these at the farm stand last weekend.",
+        "action": "add"
+      }
   auth: inherit
-}
 
-headers {
-  Content-Type: application/json
-}
+runtime:
+  variables:
+    - name: id
+      value: 9b67e2ef-2c4b-49c2-92d7-b2a3d88d2b61
 
-body:json {
-  {
-    "product": "strawberries",
-    "note": "Saw these at the farm stand last weekend."
-  }
-}
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
 
-vars:pre-request {
-  id: 9b67e2ef-2c4b-49c2-92d7-b2a3d88d2b61
-}
-
-docs {
+docs: |-
   Suggest that a farm carries a product. Community-driven; queued as PENDING for
   admin moderation (see the Admin · Product Suggestions requests).
 
@@ -38,9 +44,3 @@ docs {
     submitter) while still PENDING).
   - 400 Bad Request: unknown product slug or unknown farm id.
   - 429 Too Many Requests: rate limited.
-}
-
-settings {
-  encodeUrl: true
-  timeout: 0
-}

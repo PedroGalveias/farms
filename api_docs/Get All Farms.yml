@@ -1,0 +1,84 @@
+info:
+  name: Get All Farms
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{URL}}/farms?limit=20&offset=0"
+  params:
+    - name: limit
+      value: "20"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+    - name: category
+      value: fruits,vegetables
+      type: query
+      disabled: true
+    - name: product
+      value: strawberries,cherries
+      type: query
+      disabled: true
+    - name: match
+      value: all
+      type: query
+      disabled: true
+    - name: canton
+      value: ZH,BE
+      type: query
+      disabled: true
+    - name: q
+      value: erdbeer
+      type: query
+      disabled: true
+    - name: lat
+      value: "47.3769"
+      type: query
+      disabled: true
+    - name: lng
+      value: "8.5417"
+      type: query
+      disabled: true
+    - name: radius_km
+      value: "25"
+      type: query
+      disabled: true
+    - name: sort
+      value: nearest
+      type: query
+      disabled: true
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  The farm directory. Returns `{ "farms": [...], "next_cursor": "<offset>" | null }`;
+  a full page hands back the next offset as `next_cursor`.
+
+  Each farm carries its granular `products[]` (slug, name_de, name_en, group,
+  stock `status`) and a derived `categories[]`; `coordinates` is a `"lat,lng"`
+  string, and `distance_km` is present when `lat`/`lng` are supplied.
+
+  Query parameters (all optional; disabled ones above are prefixed `~`):
+  - `category`  — comma-separated group slugs; matches the group directly OR via
+    a product in it ("any of").
+  - `product`   — comma-separated product slugs.
+  - `match`     — `all` requires every listed product; otherwise "any of".
+  - `canton`    — comma-separated canton codes, e.g. `ZH,BE`.
+  - `q`         — free text over farm name, address and product names (German +
+    English); at least 3 characters after trimming.
+  - `lat`/`lng` — requester location; adds `distance_km` to each farm.
+  - `radius_km` — keep only farms within this many km of `lat`/`lng`.
+  - `sort`      — `newest` (default) | `name` | `canton` | `nearest` (needs
+    `lat`/`lng`).
+  - `limit`/`offset` — page size (clamped 1-100) and offset.
+
+  400 Bad Request on an unknown category/product slug, a `q` shorter than 3
+  characters, or `nearest`/`radius_km` without `lat`/`lng`.

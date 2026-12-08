@@ -1,32 +1,36 @@
-meta {
+info:
   name: Create Farm
   type: http
   seq: 3
-}
 
-post {
-  url: {{URL}}/farms
-  body: json
+http:
+  method: POST
+  url: "{{URL}}/farms"
+  headers:
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "Hofladen Binzenhof",
+        "address": "Landhausweg 19, 5000 Aarau",
+        "canton": "AG",
+        "coordinates": "47.3925,8.0457",
+        "categories": ["fruits", "vegetables", "dairy"],
+        "products": ["apples", "strawberries", "eggs"],
+        "idempotency_key": "95c53812-afd8-48ee-8d8c-3a35fa652ff7"
+      }
   auth: inherit
-}
 
-headers {
-  Content-Type: application/json
-}
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
 
-body:json {
-  {
-    "name": "Hofladen Binzenhof",
-    "address": "Landhausweg 19, 5000 Aarau",
-    "canton": "AG",
-    "coordinates": "47.3925,8.0457",
-    "categories": ["fruits", "vegetables", "dairy"],
-    "products": ["apples", "strawberries", "eggs"],
-    "idempotency_key": "95c53812-afd8-48ee-8d8c-3a35fa652ff7"
-  }
-}
-
-docs {
+docs: |-
   Create a farm. Classification is taxonomy-aware:
 
   - `categories`: coarse **group slugs** validated against the taxonomy
@@ -44,9 +48,3 @@ docs {
   - 201 Created (or the cached response on an idempotent retry).
   - 400 Bad Request: unknown category/product slug, invalid canton/coordinates,
     or no classification supplied.
-}
-
-settings {
-  encodeUrl: true
-  timeout: 0
-}

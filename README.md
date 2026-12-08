@@ -225,7 +225,7 @@ Every farm carries its granular `products[]` (each with `slug`, `name_de`,
 | `product`          | Comma-separated product slugs                                                              |
 | `match`            | `all` requires every listed product; otherwise "any of"                                    |
 | `canton`           | Comma-separated canton codes, e.g. `ZH,BE`                                                 |
-| `q`                | Free-text over farm name, address and product names                                        |
+| `q`                | Free-text over farm name, address and product names; at least 3 characters                 |
 | `lat` / `lng`      | Requester location — adds `distance_km` to each farm                                       |
 | `radius_km`        | Keep only farms within this many km of `lat`/`lng`                                         |
 | `sort`             | `newest` (default) · `name` · `canton` · `nearest` (needs `lat`/`lng`)                     |

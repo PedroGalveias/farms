@@ -86,7 +86,7 @@ pub async fn submit_suggestion(
         ON CONFLICT (farm_id, product_id, submitted_by) WHERE status = 'PENDING'
         DO NOTHING
         "#,
-        Uuid::new_v4(),
+        Uuid::now_v7(),
         farm_id,
         product_id,
         body.action as SuggestionAction,

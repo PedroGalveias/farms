@@ -1,0 +1,21 @@
+info:
+  name: Get Farm
+  type: http
+  seq: 7
+
+http:
+  method: GET
+  url: "{{URL}}/farms/{{id}}"
+  auth: inherit
+
+runtime:
+  variables:
+    - name: id
+      value: 9b67e2ef-2c4b-49c2-92d7-b2a3d88d2b61
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
