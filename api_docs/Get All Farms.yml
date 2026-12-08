@@ -73,12 +73,12 @@ docs: |-
   - `match`     — `all` requires every listed product; otherwise "any of".
   - `canton`    — comma-separated canton codes, e.g. `ZH,BE`.
   - `q`         — free text over farm name, address and product names (German +
-    English).
+    English); at least 3 characters after trimming.
   - `lat`/`lng` — requester location; adds `distance_km` to each farm.
   - `radius_km` — keep only farms within this many km of `lat`/`lng`.
   - `sort`      — `newest` (default) | `name` | `canton` | `nearest` (needs
     `lat`/`lng`).
   - `limit`/`offset` — page size (clamped 1-100) and offset.
 
-  400 Bad Request on an unknown category/product slug, or `nearest`/`radius_km`
-  without `lat`/`lng`.
+  400 Bad Request on an unknown category/product slug, a `q` shorter than 3
+  characters, or `nearest`/`radius_km` without `lat`/`lng`.

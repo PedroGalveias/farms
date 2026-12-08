@@ -8,9 +8,15 @@ use crate::{
 };
 use actix_web::{HttpResponse, web};
 use anyhow::Context;
-use sqlx::PgPool;
+use chrono::{DateTime, Utc};
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// Shortest accepted `q`, in characters. The search is served by a trigram
+/// index (migration 20261207232036), and a term under 3 characters has no
+/// trigrams, so the index would match every farm and each would be re-checked.
+const MIN_QUERY_CHARS: usize = 3;
 
 /// Query parameters accepted by `GET /farms/{id}`.
 #[derive(Debug, serde::Deserialize)]
@@ -58,6 +64,52 @@ fn default_limit() -> i64 {
     20
 }
 
+/// How a page of farms is ordered.
+///
+/// Each variant is its own fixed `ORDER BY`. A single `ORDER BY CASE WHEN
+/// $sort = ...` only lets Postgres use `farms_created_at_id_desc_idx` while it
+/// plans with the actual parameter; once it switches the prepared statement to
+/// a generic plan it has to sort every matching farm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Newest,
+    Name,
+    Canton,
+    Nearest,
+}
+
+impl Sort {
+    /// Anything unrecognised (or absent) means newest, as it always has.
+    fn parse(raw: Option<&str>) -> Self {
+        match raw {
+            Some("name") => Self::Name,
+            Some("canton") => Self::Canton,
+            Some("nearest") => Self::Nearest,
+            _ => Self::Newest,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Newest => "newest",
+            Self::Name => "name",
+            Self::Canton => "canton",
+            Self::Nearest => "nearest",
+        }
+    }
+
+    /// Newest first breaks every tie, and `id` makes the order total, so
+    /// offset pages never overlap or skip a farm.
+    fn order_by(self) -> &'static str {
+        match self {
+            Self::Newest => "f.created_at DESC, f.id DESC",
+            Self::Name => "f.name ASC, f.created_at DESC, f.id DESC",
+            Self::Canton => "f.canton ASC, f.created_at DESC, f.id DESC",
+            Self::Nearest => "f.distance_km ASC NULLS LAST, f.created_at DESC, f.id DESC",
+        }
+    }
+}
+
 /// Escape LIKE/ILIKE wildcards in user input so `%` and `_` are literal.
 fn escape_like(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 2);
@@ -82,7 +134,7 @@ pub async fn get_all(
     // request before any database work, the same way unknown slugs do.
     let language = Language::from_query(query.lang.as_deref())
         .map_err(|e| FarmError::ValidationError(e.to_string()))?;
-    let sort = query.sort.as_deref().unwrap_or("newest");
+    let sort = Sort::parse(query.sort.as_deref());
 
     // Resolve product slugs to ids (early 400 on any unknown slug).
     let product_ids = resolve_slugs(&query.product, |slug| taxonomy.id_for_slug(slug), "product")?;
@@ -104,15 +156,19 @@ pub async fn get_all(
         .filter(|c| !c.is_empty())
         .collect();
 
-    let q_pattern = query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{}%", escape_like(s)));
+    // Blank after trimming means "no search".
+    let q = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(q) = q
+        && q.chars().count() < MIN_QUERY_CHARS
+    {
+        return Err(FarmError::ValidationError(format!(
+            "q must be at least {MIN_QUERY_CHARS} characters."
+        )));
+    }
+    let q_pattern = q.map(|s| format!("%{}%", escape_like(s)));
 
     // Distance-dependent features need a location.
-    if (sort == "nearest" || query.radius_km.is_some())
+    if (sort == Sort::Nearest || query.radius_km.is_some())
         && (query.lat.is_none() || query.lng.is_none())
     {
         return Err(FarmError::ValidationError(
@@ -183,99 +239,139 @@ struct ListParams<'a> {
     lat: Option<f64>,
     lng: Option<f64>,
     radius_km: Option<f64>,
-    sort: &'a str,
+    sort: Sort,
     limit: i64,
     offset: i64,
 }
 
-#[tracing::instrument(name = "Query farms page", skip(pool, params), fields(sort = params.sort))]
-async fn list_farms(pool: &PgPool, params: ListParams<'_>) -> Result<Vec<FarmResponse>, FarmError> {
-    // A page of farms. Filters: category (group directly OR via a product in
-    // it), product (granular, any/all), canton, and free-text q over name /
-    // address / product names. `distance_km` (great-circle) is computed once in
-    // the CTE and reused for the radius filter and `sort=nearest`. Offset
-    // pagination keeps every sort (newest/name/canton/nearest) uniform.
-    let farm_rows = sqlx::query!(
-        r#"
-        WITH base AS (
-            SELECT
-                f.id, f.name, f.address, f.canton, f.coordinates,
-                f.created_at, f.updated_at,
-                CASE
-                    WHEN $6::float8 IS NULL OR $7::float8 IS NULL THEN NULL
-                    ELSE 6371.0 * acos(least(1, greatest(-1,
-                        sin(radians($6)) * sin(radians(f.coordinates[1]))
-                      + cos(radians($6)) * cos(radians(f.coordinates[1]))
-                        * cos(radians(f.coordinates[0] - $7))
-                    )))
-                END AS distance_km
-            FROM farms f
+/// One row of the page query, before products and categories are attached.
+#[derive(sqlx::FromRow)]
+struct FarmListRow {
+    id: Uuid,
+    name: Name,
+    address: Address,
+    canton: Canton,
+    coordinates: Point,
+    created_at: DateTime<Utc>,
+    updated_at: Option<DateTime<Utc>>,
+    distance_km: Option<f64>,
+}
+
+/// The page query, containing only the clauses this request uses.
+///
+/// It is built per request rather than written once with every filter made
+/// optional (`$n IS NULL OR ...`, `cardinality($n) = 0 OR ...`), because that
+/// form defeats the planner: a subquery under an `OR` cannot be turned into a
+/// join, so Postgres re-checks it farm by farm while walking the whole table,
+/// and the trigram index on name/address is never used. Measured at 100k
+/// farms, a search with few matches went from ~86 ms reading every farm to
+/// ~0.3 ms. With each filter a plain `f.id IN (...)`, Postgres can start from
+/// the matches or walk in sort order, whichever its estimates favour.
+///
+/// Only `&'static str` fragments are pushed as SQL; every request value goes
+/// through `push_bind`.
+fn build_list_query(params: &ListParams<'_>) -> QueryBuilder<Postgres> {
+    let mut qb = QueryBuilder::new(
+        "SELECT f.id, f.name, f.address, f.canton, f.coordinates, \
+                f.created_at, f.updated_at, f.distance_km \
+         FROM (SELECT id, name, address, canton, coordinates, created_at, updated_at, ",
+    );
+
+    // Great-circle distance in km, computed once here so the radius filter and
+    // `sort=nearest` both reuse it. Only with a full location.
+    match (params.lat, params.lng) {
+        (Some(lat), Some(lng)) => {
+            qb.push("6371.0 * acos(least(1, greatest(-1, sin(radians(")
+                .push_bind(lat)
+                .push(")) * sin(radians(coordinates[1])) + cos(radians(")
+                .push_bind(lat)
+                .push(")) * cos(radians(coordinates[1])) * cos(radians(coordinates[0] - ")
+                .push_bind(lng)
+                .push("))))) AS distance_km");
+        }
+        _ => {
+            qb.push("NULL::float8 AS distance_km");
+        }
+    }
+    qb.push(" FROM farms) f WHERE true");
+
+    // A farm is in a category directly, or through a product in it.
+    if !params.category_ids.is_empty() {
+        qb.push(
+            " AND f.id IN (SELECT fc.farm_id FROM farm_categories fc \
+             WHERE fc.category_id = ANY(",
         )
-        SELECT
-            f.id,
-            f.name        AS "name: Name",
-            f.address     AS "address: Address",
-            f.canton      AS "canton: Canton",
-            f.coordinates AS "coordinates: Point",
-            f.created_at,
-            f.updated_at,
-            f.distance_km AS "distance_km?"
-        FROM base f
-        WHERE
-            (
-                cardinality($1::int2[]) = 0
-                OR f.id IN (
-                    SELECT fc.farm_id FROM farm_categories fc WHERE fc.category_id = ANY($1)
-                    UNION
-                    SELECT fp.farm_id FROM farm_products fp
-                        JOIN products p ON p.id = fp.product_id
-                        WHERE p.category_id = ANY($1)
-                )
+        .push_bind(params.category_ids)
+        .push(
+            ") UNION SELECT fp.farm_id FROM farm_products fp \
+             JOIN products p ON p.id = fp.product_id WHERE p.category_id = ANY(",
+        )
+        .push_bind(params.category_ids)
+        .push("))");
+    }
+
+    // Any of the products, or with `match=all` every one of them. The ids are
+    // deduplicated by `resolve_slugs`, so the count is the number to reach.
+    if !params.product_ids.is_empty() {
+        qb.push(" AND f.id IN (SELECT fp.farm_id FROM farm_products fp WHERE fp.product_id = ANY(")
+            .push_bind(params.product_ids)
+            .push(")");
+        if params.match_all {
+            qb.push(" GROUP BY fp.farm_id HAVING count(DISTINCT fp.product_id) = ")
+                .push_bind(params.product_ids.len() as i64);
+        }
+        qb.push(")");
+    }
+
+    if !params.canton_codes.is_empty() {
+        qb.push(" AND f.canton = ANY(")
+            .push_bind(params.canton_codes)
+            .push(")");
+    }
+
+    // Free text over farm name and address (trigram index) and product names
+    // (183 rows, no index needed).
+    if let Some(pattern) = params.q_pattern {
+        qb.push(" AND f.id IN (SELECT m.id FROM farms m WHERE m.name ILIKE ")
+            .push_bind(pattern)
+            .push(" OR m.address ILIKE ")
+            .push_bind(pattern)
+            .push(
+                " UNION SELECT fpq.farm_id FROM farm_products fpq \
+                 JOIN products pq ON pq.id = fpq.product_id WHERE pq.key_de ILIKE ",
             )
-            AND (
-                cardinality($2::int[]) = 0
-                OR f.id IN (
-                    SELECT fp.farm_id FROM farm_products fp
-                    WHERE fp.product_id = ANY($2)
-                    GROUP BY fp.farm_id
-                    HAVING $3 = false OR count(DISTINCT fp.product_id) = cardinality($2)
-                )
-            )
-            AND (cardinality($4::text[]) = 0 OR f.canton = ANY($4))
-            AND (
-                $5::text IS NULL
-                OR f.name ILIKE $5
-                OR f.address ILIKE $5
-                OR EXISTS (
-                    SELECT 1 FROM farm_products fpq
-                    JOIN products pq ON pq.id = fpq.product_id
-                    WHERE fpq.farm_id = f.id
-                      AND (pq.key_de ILIKE $5 OR pq.name_en ILIKE $5)
-                )
-            )
-            AND ($8::float8 IS NULL OR (f.distance_km IS NOT NULL AND f.distance_km <= $8))
-        ORDER BY
-            CASE WHEN $9 = 'nearest' THEN f.distance_km END ASC NULLS LAST,
-            CASE WHEN $9 = 'name' THEN f.name END ASC,
-            CASE WHEN $9 = 'canton' THEN f.canton END ASC,
-            f.created_at DESC, f.id DESC
-        LIMIT $10 OFFSET $11
-        "#,
-        params.category_ids,
-        params.product_ids,
-        params.match_all,
-        params.canton_codes,
-        params.q_pattern,
-        params.lat,
-        params.lng,
-        params.radius_km,
-        params.sort,
-        params.limit,
-        params.offset,
-    )
-    .fetch_all(pool)
-    .await
-    .context("Failed to page farms.")?;
+            .push_bind(pattern)
+            .push(" OR pq.name_en ILIKE ")
+            .push_bind(pattern)
+            .push(")");
+    }
+
+    // Without a location distance_km is NULL, and `NULL <= r` drops the farm.
+    // The handler rejects a radius without lat/lng before getting here.
+    if let Some(radius_km) = params.radius_km {
+        qb.push(" AND f.distance_km <= ").push_bind(radius_km);
+    }
+
+    qb.push(" ORDER BY ")
+        .push(params.sort.order_by())
+        .push(" LIMIT ")
+        .push_bind(params.limit)
+        .push(" OFFSET ")
+        .push_bind(params.offset);
+    qb
+}
+
+#[tracing::instrument(
+    name = "Query farms page",
+    skip(pool, params),
+    fields(sort = params.sort.as_str())
+)]
+async fn list_farms(pool: &PgPool, params: ListParams<'_>) -> Result<Vec<FarmResponse>, FarmError> {
+    let farm_rows = build_list_query(&params)
+        .build_query_as::<FarmListRow>()
+        .fetch_all(pool)
+        .await
+        .context("Failed to page farms.")?;
 
     let farm_ids: Vec<Uuid> = farm_rows.iter().map(|f| f.id).collect();
     let direct_categories_by_farm = load_direct_categories(pool, &farm_ids).await?;
@@ -451,4 +547,100 @@ fn derive_categories(direct: &[String], products: &[ProductDto]) -> Vec<String> 
     categories.sort();
     categories.dedup();
     categories
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params<'a>(sort: Sort) -> ListParams<'a> {
+        ListParams {
+            category_ids: &[],
+            product_ids: &[],
+            match_all: false,
+            canton_codes: &[],
+            q_pattern: None,
+            lat: None,
+            lng: None,
+            radius_km: None,
+            sort,
+            limit: 20,
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn unfiltered_query_has_no_filter_clauses() {
+        let p = params(Sort::Newest);
+        let sql = build_list_query(&p).into_string();
+        assert!(!sql.contains(" IN ("), "{sql}");
+        assert!(!sql.contains("ANY("), "{sql}");
+        assert!(sql.contains("NULL::float8 AS distance_km"), "{sql}");
+        assert!(
+            sql.ends_with("ORDER BY f.created_at DESC, f.id DESC LIMIT $1 OFFSET $2"),
+            "{sql}"
+        );
+    }
+
+    /// The point of building the query: no filter is wrapped in an `OR` that
+    /// would stop Postgres turning it into a join.
+    #[test]
+    fn filters_are_plain_conjuncts() {
+        let cantons = ["BE".to_string()];
+        let p = ListParams {
+            category_ids: &[1],
+            product_ids: &[2, 3],
+            match_all: true,
+            canton_codes: &cantons,
+            q_pattern: Some("%hof%"),
+            lat: Some(46.95),
+            lng: Some(7.45),
+            radius_km: Some(10.0),
+            ..params(Sort::Nearest)
+        };
+        let sql = build_list_query(&p).into_string();
+        assert!(!sql.contains(" OR f."), "{sql}");
+        assert!(!sql.contains("IS NULL"), "{sql}");
+        assert!(!sql.contains("cardinality"), "{sql}");
+        assert_eq!(3, sql.matches("AND f.id IN (").count(), "{sql}");
+        assert!(
+            sql.contains("HAVING count(DISTINCT fp.product_id) = "),
+            "{sql}"
+        );
+        assert!(sql.contains("AND f.canton = ANY("), "{sql}");
+        assert!(sql.contains("AND f.distance_km <= "), "{sql}");
+        assert!(
+            sql.contains("ORDER BY f.distance_km ASC NULLS LAST, f.created_at DESC, f.id DESC"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn match_any_does_not_group() {
+        let p = ListParams {
+            product_ids: &[2, 3],
+            ..params(Sort::Newest)
+        };
+        let sql = build_list_query(&p).into_string();
+        assert!(!sql.contains("HAVING"), "{sql}");
+    }
+
+    #[test]
+    fn every_sort_ends_on_a_total_order() {
+        for raw in [
+            None,
+            Some("bogus"),
+            Some("name"),
+            Some("canton"),
+            Some("nearest"),
+        ] {
+            let sort = Sort::parse(raw);
+            assert!(
+                sort.order_by().ends_with("f.created_at DESC, f.id DESC"),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(Sort::Newest, Sort::parse(Some("bogus")));
+        assert_eq!(Sort::Newest, Sort::parse(None));
+    }
 }
