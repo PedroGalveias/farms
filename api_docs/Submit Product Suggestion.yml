@@ -14,7 +14,8 @@ http:
     data: |-
       {
         "product": "strawberries",
-        "note": "Saw these at the farm stand last weekend."
+        "note": "Saw these at the farm stand last weekend.",
+        "action": "add"
       }
   auth: inherit
 
